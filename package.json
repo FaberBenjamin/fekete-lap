@@ -1,0 +1,26 @@
+{
+  "name": "kartyajatek",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Helyi hálózaton játszható party kártyajáték: TV nézet + telefonos játékosok.",
+  "scripts": {
+    "start": "vite build && node server/index.js",
+    "serve": "node server/index.js",
+    "dev": "vite",
+    "dev:server": "node --watch server/index.js",
+    "build": "vite build",
+    "cards": "node tools/extract-cards.mjs ../magyar-fekete-kartyak.pdf ../magyar-feher-kartyak.pdf"
+  },
+  "dependencies": {
+    "qrcode": "1.5.4",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "ws": "8.18.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "4.3.4",
+    "pdfjs-dist": "4.10.38",
+    "vite": "5.4.11"
+  }
+}
