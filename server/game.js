@@ -9,6 +9,15 @@ export const RANDO_BELOW = 3;
 export const RANDO_ID = '__rando';
 export const RANDO_NAME = 'Véletlen lap a pakliból';
 
+// kind 'cards': fill the black card from your hand, then vote on the answers.
+// kind 'players': the prompt asks about the group, everyone votes for a player.
+export const MODES = {
+  classic: { kind: 'cards' },
+  spicy: { kind: 'cards' },
+  english: { kind: 'cards' },
+  likely: { kind: 'players' },
+};
+
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 export function shuffle(arr, rng = Math.random) {
@@ -21,10 +30,11 @@ export function shuffle(arr, rng = Math.random) {
 }
 
 export class Game {
-  constructor({ black, white }, rng = Math.random) {
-    this.allBlack = black;
-    this.allWhite = white;
+  // decks: { [mode]: { black: [{text, pick}], white: [string] } }; 'players' modes need only black.
+  constructor(decks, rng = Math.random) {
+    this.decks = decks;
     this.rng = rng;
+    this.mode = 'classic';
     this.players = new Map(); // id -> { id, name, score, hand, connected }
     this.phase = 'lobby'; // lobby | submitting | voting | results | gameover
     this.round = null;
@@ -32,6 +42,10 @@ export class Game {
     this.blackDeck = [];
     this.whiteDeck = [];
     this.whiteDiscard = [];
+  }
+
+  get kind() {
+    return MODES[this.mode].kind;
   }
 
   // ---- players ----
@@ -93,11 +107,12 @@ export class Game {
   }
 
   drawBlack() {
-    if (!this.blackDeck.length) this.blackDeck = shuffle(this.allBlack, this.rng);
+    if (!this.blackDeck.length) this.blackDeck = shuffle(this.decks[this.mode].black, this.rng);
     return this.blackDeck.pop();
   }
 
   refill(p) {
+    if (this.kind !== 'cards') return;
     while (p.hand.length < HAND_SIZE) {
       const c = this.drawWhite();
       if (c === undefined) break;
@@ -107,6 +122,27 @@ export class Game {
 
   // ---- flow ----
 
+  setMode(mode) {
+    if (!MODES[mode]) throw new GameError('Ismeretlen játékmód.');
+    if (this.phase !== 'lobby' && this.phase !== 'gameover') throw new GameError('Játék közben nem lehet módot váltani.');
+    this.mode = mode;
+    if (this.phase === 'gameover') this.toLobby();
+  }
+
+  // Back to the main menu (from anywhere): keeps the players, drops the current game.
+  toLobby() {
+    for (const p of [...this.players.values()]) {
+      if (!p.connected) this.players.delete(p.id);
+      else {
+        p.score = 0;
+        p.hand = [];
+      }
+    }
+    this.round = null;
+    this.roundNo = 0;
+    this.phase = 'lobby';
+  }
+
   start() {
     if (this.phase !== 'lobby' && this.phase !== 'gameover') throw new GameError('A játék már megy.');
     if (this.activePlayers().length < MIN_PLAYERS) {
@@ -114,8 +150,9 @@ export class Game {
     }
     // Drop anyone who left during the previous game.
     for (const p of [...this.players.values()]) if (!p.connected) this.players.delete(p.id);
-    this.blackDeck = shuffle(this.allBlack, this.rng);
-    this.whiteDeck = shuffle(this.allWhite, this.rng);
+    const deck = this.decks[this.mode];
+    this.blackDeck = shuffle(deck.black, this.rng);
+    this.whiteDeck = shuffle(deck.white ?? [], this.rng);
     this.whiteDiscard = [];
     this.roundNo = 0;
     for (const p of this.players.values()) {
@@ -128,8 +165,22 @@ export class Game {
 
   newRound() {
     this.roundNo++;
-    this.round = { black: this.drawBlack(), submissions: new Map(), entries: [], votes: new Map(), winners: [] };
-    this.phase = 'submitting';
+    this.round = {
+      black: this.drawBlack(),
+      submissions: new Map(),
+      entries: [],
+      votes: new Map(),
+      winners: [],
+      scorers: [],
+    };
+    if (this.kind === 'players') {
+      // Everyone currently here is an answer; no cards to play, straight to voting.
+      const here = this.activePlayers().sort((a, b) => a.name.localeCompare(b.name, 'hu'));
+      this.round.entries = here.map((p, i) => ({ id: LETTERS[i], playerId: p.id, cards: [p.name], votes: 0 }));
+      this.phase = 'voting';
+    } else {
+      this.phase = 'submitting';
+    }
   }
 
   submit(id, indexes) {
@@ -156,7 +207,8 @@ export class Game {
     if (this.round.votes.has(id)) throw new GameError('Már szavaztál.');
     const entry = this.round.entries.find((e) => e.id === entryId);
     if (!entry) throw new GameError('Érvénytelen válasz.');
-    if (entry.playerId === id) throw new GameError('Magadra nem szavazhatsz!');
+    // Voting for yourself is part of the fun in "most likely", not in the card games.
+    if (this.kind === 'cards' && entry.playerId === id) throw new GameError('Magadra nem szavazhatsz!');
     this.round.votes.set(id, entryId);
     this.checkProgress();
   }
@@ -184,8 +236,8 @@ export class Game {
       const allIn = active.every((p) => this.round.submissions.has(p.id));
       if (allIn && this.round.submissions.size >= 2) this.startVoting();
     } else if (this.phase === 'voting') {
-      // A player can't vote if their own answer is the only one.
-      const canVote = (p) => this.round.entries.some((e) => e.playerId !== p.id);
+      // In the card games a player can't vote if their own answer is the only one.
+      const canVote = (p) => this.kind === 'players' || this.round.entries.some((e) => e.playerId !== p.id);
       const allIn = active.filter(canVote).every((p) => this.round.votes.has(p.id));
       if (allIn && this.round.votes.size >= 1) this.tally();
     }
@@ -209,19 +261,36 @@ export class Game {
     for (const entryId of r.votes.values()) r.entries.find((e) => e.id === entryId).votes++;
     const max = Math.max(...r.entries.map((e) => e.votes));
     r.winners = max > 0 ? r.entries.filter((e) => e.votes === max).map((e) => e.id) : [];
-    for (const e of r.entries) {
-      if (r.winners.includes(e.id)) {
-        const p = this.players.get(e.playerId);
-        if (p) p.score++;
+
+    if (this.kind === 'players') {
+      // "Guess the crowd": whoever voted for the most-voted person scores.
+      for (const [voterId, entryId] of r.votes) {
+        const p = this.players.get(voterId);
+        if (p && r.winners.includes(entryId)) {
+          p.score++;
+          r.scorers.push(p.name);
+        }
       }
-      this.whiteDiscard.push(...e.cards);
+    } else {
+      for (const e of r.entries) {
+        if (r.winners.includes(e.id)) {
+          const p = this.players.get(e.playerId);
+          if (p) p.score++;
+        }
+        this.whiteDiscard.push(...e.cards);
+      }
+      for (const p of this.players.values()) this.refill(p);
     }
-    for (const p of this.players.values()) this.refill(p);
     r.gameOver = [...this.players.values()].some((p) => p.score >= TARGET_SCORE);
     this.phase = 'results';
   }
 
   // ---- views sent to clients ----
+
+  entryName(e) {
+    if (e.playerId === RANDO_ID) return RANDO_NAME;
+    return this.players.get(e.playerId)?.name ?? e.cards[0] ?? '(kilépett)';
+  }
 
   publicView() {
     const r = this.round;
@@ -237,7 +306,14 @@ export class Game {
       }))
       .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, 'hu'));
     const top = Math.max(0, ...players.map((p) => p.score));
+    const votersOf = (entryId) =>
+      [...(r?.votes ?? [])]
+        .filter(([, eid]) => eid === entryId)
+        .map(([vid]) => this.players.get(vid)?.name)
+        .filter(Boolean);
     return {
+      mode: this.mode,
+      kind: this.kind,
       phase: this.phase,
       target: TARGET_SCORE,
       minPlayers: MIN_PLAYERS,
@@ -252,14 +328,13 @@ export class Game {
               id: e.id,
               cards: e.cards,
               votes: reveal ? e.votes : undefined,
-              playerName: reveal
-                ? e.playerId === RANDO_ID
-                  ? RANDO_NAME
-                  : this.players.get(e.playerId)?.name ?? '(kilépett)'
-                : undefined,
+              playerName: reveal ? this.entryName(e) : undefined,
               winner: reveal ? r.winners.includes(e.id) : undefined,
+              // Who voted for whom is revealed only in the "most likely" game.
+              voters: reveal && this.kind === 'players' ? votersOf(e.id) : undefined,
             }))
           : [],
+      scorers: reveal ? r?.scorers ?? [] : [],
       gameOver: !!r?.gameOver,
       champions: this.phase === 'gameover' ? players.filter((p) => p.score === top).map((p) => p.name) : [],
     };

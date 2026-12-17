@@ -1,5 +1,5 @@
-// Local game server: serves the built app (dist/) and relays game state over WebSocket.
-// Everything stays on your machine and your WiFi.
+// Game server: serves the built app (dist/) and relays game state over WebSocket.
+// Runs on a laptop over WiFi, or online (see render.yaml). Each TV gets its own room.
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,11 +14,19 @@ const dist = path.join(root, 'dist');
 const readJson = (f) => JSON.parse(fs.readFileSync(path.join(root, 'cards', f), 'utf8'));
 
 const extra = readJson('extra.json');
-const cards = {
-  black: [...readJson('pdf-black.json'), ...extra.black],
-  white: [...new Set([...readJson('pdf-white.json'), ...extra.white])],
+const spicy = readJson('spicy.json');
+const english = readJson('en.json');
+const dedupe = (arr) => [...new Set(arr)];
+const decks = {
+  classic: {
+    black: [...readJson('pdf-black.json'), ...extra.black],
+    white: dedupe([...readJson('pdf-white.json'), ...extra.white]),
+  },
+  spicy: { black: spicy.black, white: dedupe(spicy.white) },
+  english: { black: english.black, white: dedupe(english.white) },
+  likely: { black: readJson('likely.json').prompts.map((text) => ({ text, pick: 1 })) },
 };
-const game = new Game(cards);
+
 
 function lanAddresses() {
   const out = [];
@@ -61,19 +69,50 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 
+// ---- rooms ----
+// Every TV opens its own room; phones join it with the room's 4-letter code.
+// That way several groups can share one online server.
+
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; // no I or O: easy to mix up with 1 and 0
+const ROOM_TTL = 3 * 60 * 60 * 1000; // empty rooms are dropped after 3 hours
+const rooms = new Map(); // code -> { code, game, sockets: Map(playerId -> ws), lastActive }
+
+function createRoom() {
+  let code;
+  do {
+    code = Array.from({ length: 4 }, () => CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]).join('');
+  } while (rooms.has(code));
+  const room = { code, game: new Game(decks), sockets: new Map(), lastActive: Date.now() };
+  rooms.set(code, room);
+  return room;
+}
+
+const findRoom = (code) => rooms.get(String(code ?? '').trim().toUpperCase());
+
 // ---- sockets ----
 
 const wss = new WebSocketServer({ server, path: '/ws' });
-const playerSockets = new Map(); // playerId -> ws (latest connection wins)
 
 function send(ws, msg) {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
 }
 
-function broadcast() {
+function broadcast(room) {
+  const { game, code } = room;
   for (const ws of wss.clients) {
-    if (ws.role === 'tv') send(ws, { type: 'state', state: { ...game.publicView(), lanUrl } });
-    else if (ws.playerId) send(ws, { type: 'state', state: game.playerView(ws.playerId) });
+    if (ws.room !== room) continue;
+    if (ws.role === 'tv') send(ws, { type: 'state', state: { ...game.publicView(), room: code, lanUrl } });
+    else if (ws.playerId) send(ws, { type: 'state', state: { ...game.playerView(ws.playerId), room: code } });
+  }
+}
+
+// Take a socket's player out of its room (when it joins another room or closes).
+function detach(ws) {
+  const room = ws.room;
+  if (room && ws.playerId && room.sockets.get(ws.playerId) === ws) {
+    room.sockets.delete(ws.playerId);
+    room.game.disconnect(ws.playerId);
+    broadcast(room);
   }
 }
 
@@ -89,81 +128,104 @@ wss.on('connection', (ws) => {
       return;
     }
     try {
-      switch (msg.type) {
-        case 'tv':
-          ws.role = 'tv';
-          break;
-        case 'join': {
-          const id = String(msg.id ?? '').slice(0, 64);
-          if (!id) throw new GameError('Hiányzó azonosító.');
-          game.join(id, msg.name);
-          const old = playerSockets.get(id);
-          if (old && old !== ws) old.close(4000, 'replaced');
-          ws.playerId = id;
-          playerSockets.set(id, ws);
-          send(ws, { type: 'joined', id });
-          break;
+      if (msg.type === 'tv') {
+        // A TV that reloads keeps its room; an unknown code (e.g. after a server restart) gets a new one.
+        ws.role = 'tv';
+        ws.room = findRoom(msg.room) ?? createRoom();
+      } else if (msg.type === 'join') {
+        const room = findRoom(msg.room);
+        if (!room) throw new GameError('Nincs ilyen szoba. Nézd meg a kódot a TV-n!');
+        const id = String(msg.id ?? '').slice(0, 64);
+        if (!id) throw new GameError('Hiányzó azonosító.');
+        room.game.join(id, msg.name);
+        if (ws.room !== room) detach(ws);
+        const old = room.sockets.get(id);
+        if (old && old !== ws) old.close(4000, 'replaced');
+        ws.room = room;
+        ws.playerId = id;
+        room.sockets.set(id, ws);
+        send(ws, { type: 'joined', id, room: room.code });
+      } else {
+        const room = ws.room;
+        if (!room) return;
+        const game = room.game;
+        switch (msg.type) {
+          case 'leave':
+            if (ws.playerId) {
+              game.leave(ws.playerId);
+              room.sockets.delete(ws.playerId);
+              ws.playerId = null;
+            }
+            break;
+          case 'start':
+            game.start();
+            break;
+          case 'submit':
+            requirePlayer(ws);
+            game.submit(ws.playerId, msg.cards);
+            break;
+          case 'vote':
+            requirePlayer(ws);
+            game.vote(ws.playerId, msg.entryId);
+            break;
+          case 'skip':
+            game.skip();
+            break;
+          case 'next':
+            game.next();
+            break;
+          case 'mode':
+            game.setMode(msg.mode);
+            break;
+          case 'menu':
+            game.toLobby();
+            break;
+          default:
+            return;
         }
-        case 'leave':
-          if (ws.playerId) {
-            game.leave(ws.playerId);
-            playerSockets.delete(ws.playerId);
-            ws.playerId = null;
-          }
-          break;
-        case 'start':
-          game.start();
-          break;
-        case 'submit':
-          requirePlayer(ws);
-          game.submit(ws.playerId, msg.cards);
-          break;
-        case 'vote':
-          requirePlayer(ws);
-          game.vote(ws.playerId, msg.entryId);
-          break;
-        case 'skip':
-          game.skip();
-          break;
-        case 'next':
-          game.next();
-          break;
-        default:
-          return;
       }
     } catch (err) {
       if (err instanceof GameError) send(ws, { type: 'error', message: err.message, action: msg.type });
       else console.error(err);
     }
-    broadcast();
-  });
-
-  ws.on('close', () => {
-    if (ws.playerId && playerSockets.get(ws.playerId) === ws) {
-      playerSockets.delete(ws.playerId);
-      game.disconnect(ws.playerId);
-      broadcast();
+    if (ws.room) {
+      ws.room.lastActive = Date.now();
+      broadcast(ws.room);
     }
   });
+
+  ws.on('close', () => detach(ws));
 });
 
 function requirePlayer(ws) {
   if (!ws.playerId) throw new GameError('Előbb csatlakozz a játékhoz.');
 }
 
-// Drop dead connections (phones that went to sleep without closing the socket).
+// Drop dead connections (phones that went to sleep without closing the socket),
+// and rooms nobody has been connected to for a while.
 setInterval(() => {
+  const used = new Set();
   for (const ws of wss.clients) {
+    if (ws.room) used.add(ws.room);
     if (!ws.isAlive) ws.terminate();
     else {
       ws.isAlive = false;
       ws.ping();
     }
   }
+  const now = Date.now();
+  for (const [code, room] of rooms) {
+    if (used.has(room)) room.lastActive = now;
+    else if (now - room.lastActive > ROOM_TTL) rooms.delete(code);
+  }
 }, 10000);
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n  Fekete Lap fut! (${cards.black.length} fekete, ${cards.white.length} fehér lap)\n`);
+  console.log('\n  Fekete Lap fut!');
+  for (const [mode, d] of Object.entries(decks)) {
+    console.log(`    ${mode.padEnd(8)} ${d.black.length} fekete${d.white ? `, ${d.white.length} fehér` : ''} lap`);
+  }
+  console.log();
   console.log(`  TV:        ${lanUrl}/tv`);
   console.log(`  Telefonok: ${lanUrl}  (vagy olvasd be a QR-kódot a TV-n)\n`);
   const others = lanAddresses().slice(1);

@@ -32,14 +32,23 @@ export function Filled({ black, answers }) {
   ));
 }
 
-export function BlackCard({ black, answers = [], size = '' }) {
+// A question card ("Mi ez a szag?") has no blanks: answers are shown on their own, under it.
+export const isQuestion = (black) => !/_{3,}/.test(black.text);
+
+// What goes on an answer card: the filled sentence, or just the answer for question cards.
+export function AnswerText({ black, answers }) {
+  if (isQuestion(black)) return <strong>{answers.join(' / ')}</strong>;
+  return <Filled black={black} answers={answers} />;
+}
+
+export function BlackCard({ black, answers = [], size = '', brand = 'Fekete Lap' }) {
   return (
     <div className={`card black ${size}`}>
       <div className="card-text">
         <Filled black={black} answers={answers} />
       </div>
       {black.pick > 1 && <div className="pick">Válassz {black.pick} lapot</div>}
-      <div className="brand">Fekete Lap</div>
+      <div className="brand">{brand}</div>
     </div>
   );
 }

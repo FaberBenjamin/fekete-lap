@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useGame } from './useGame.js';
-import { BlackCard, Filled, WhiteCard } from './cards.jsx';
+import { AnswerText, BlackCard, isQuestion, WhiteCard } from './cards.jsx';
+import { modeInfo, useModeTheme } from './modes.js';
 
 const store = {
   get: (k) => {
@@ -27,18 +28,34 @@ function playerId() {
   return id;
 }
 
+// The QR code on the TV opens /?r=CODE: remember the code and tidy the address bar.
+function initialRoom() {
+  const fromUrl = new URLSearchParams(location.search).get('r');
+  if (fromUrl) {
+    store.set('fl.room', fromUrl.toUpperCase());
+    // A new room means a new game: ask for the name again instead of auto-joining the old one.
+    store.set('fl.joined', null);
+    history.replaceState(null, '', location.pathname);
+  }
+  return store.get('fl.room') ?? '';
+}
+
 export default function Phone() {
   const [id] = useState(playerId);
+  const [room, setRoom] = useState(initialRoom);
   const [name, setName] = useState(() => store.get('fl.name') ?? '');
   const game = useGame((send) => {
+    // Rejoin automatically after a reconnect (screen lock, refresh).
     const saved = store.get('fl.name');
-    if (saved) send({ type: 'join', id, name: saved });
+    const code = store.get('fl.room');
+    if (saved && code && store.get('fl.joined') === code) send({ type: 'join', id, name: saved, room: code });
   });
   const { state, error, setError, connected, replaced, send } = game;
+  useModeTheme(state?.mode);
 
   // A rejected join (e.g. name taken) sends the player back to the name form.
   useEffect(() => {
-    if (error?.action === 'join') store.set('fl.name', null);
+    if (error?.action === 'join') store.set('fl.joined', null);
   }, [error]);
 
   useEffect(() => {
@@ -51,14 +68,17 @@ export default function Phone() {
   const join = (e) => {
     e.preventDefault();
     const n = name.trim();
-    if (!n) return;
+    const code = room.trim().toUpperCase();
+    if (!n || !code) return;
     store.set('fl.name', n);
+    store.set('fl.room', code);
+    store.set('fl.joined', code);
     setError(null);
-    send({ type: 'join', id, name: n });
+    send({ type: 'join', id, name: n, room: code });
   };
   const leave = () => {
     send({ type: 'leave' });
-    store.set('fl.name', null);
+    store.set('fl.joined', null);
     location.reload();
   };
 
@@ -71,11 +91,24 @@ export default function Phone() {
     );
   }
 
+  const props = { state, send, brand: modeInfo(state?.mode).brand };
+  const players = state?.kind === 'players';
   return (
     <Screen me={me} connected={connected} error={error}>
       {!me ? (
         <form className="join" onSubmit={join}>
           <h1 className="logo">Fekete<br />Lap</h1>
+          <label htmlFor="room">Szoba kód (a TV-n látod)</label>
+          <input
+            id="room"
+            className="room-input"
+            value={room}
+            onChange={(e) => setRoom(e.target.value.toUpperCase().replace(/[^A-Z]/g, ''))}
+            maxLength={4}
+            autoComplete="off"
+            autoCapitalize="characters"
+            placeholder="ABCD"
+          />
           <label htmlFor="name">A neved</label>
           <input
             id="name"
@@ -84,21 +117,21 @@ export default function Phone() {
             maxLength={20}
             autoComplete="nickname"
             placeholder="pl. Béla"
-            autoFocus
+            autoFocus={!!room}
           />
-          <button className="btn" disabled={!name.trim() || !connected}>Csatlakozás</button>
+          <button className="btn" disabled={!name.trim() || room.length !== 4 || !connected}>Csatlakozás</button>
           {state && state.phase !== 'lobby' && <p className="muted center">A játék már megy, beszállhatsz menet közben.</p>}
         </form>
       ) : state.phase === 'lobby' ? (
-        <Lobby state={state} send={send} leave={leave} />
+        <Lobby {...props} leave={leave} />
       ) : state.phase === 'submitting' ? (
-        <Submit key={state.roundNo} state={state} send={send} />
+        <Submit key={state.roundNo} {...props} />
       ) : state.phase === 'voting' ? (
-        <Vote key={state.roundNo} state={state} send={send} />
+        players ? <VotePlayer key={state.roundNo} {...props} /> : <Vote key={state.roundNo} {...props} />
       ) : state.phase === 'results' ? (
-        <Results state={state} send={send} />
+        players ? <ResultsPlayer {...props} /> : <Results {...props} />
       ) : (
-        <GameOver state={state} send={send} leave={leave} />
+        <GameOver {...props} leave={leave} />
       )}
     </Screen>
   );
@@ -123,9 +156,16 @@ function Screen({ me, connected = true, error, children }) {
 function Lobby({ state, send, leave }) {
   const online = state.players.filter((p) => p.connected);
   const enough = online.length >= state.minPlayers;
+  const mode = modeInfo(state.mode);
   return (
     <div className="stack">
-      <h2>Várakozás a játékosokra</h2>
+      <div className="mode-banner">
+        <span className="mode-tag">{mode.tag}</span>
+        <h2>{mode.title}</h2>
+        <p>{mode.desc}</p>
+        <small>A játékot a TV-n lehet választani.</small>
+      </div>
+      <h3>Játékosok</h3>
       <ul className="names">
         {online.map((p) => (
           <li key={p.id}>{p.name}{p.id === state.me.id && ' (te)'}</li>
@@ -153,7 +193,7 @@ function Waiting({ done, total, label, send }) {
   );
 }
 
-function Submit({ state, send }) {
+function Submit({ state, send, brand }) {
   const { black, me } = state;
   const [picked, setPicked] = useState([]); // hand indexes, in order
   const online = state.players.filter((p) => p.connected).length;
@@ -161,7 +201,7 @@ function Submit({ state, send }) {
   if (me.submitted) {
     return (
       <div className="stack">
-        <BlackCard black={black} answers={me.submitted} size="small" />
+        <BlackCard black={black} answers={me.submitted} size="small" brand={brand} />
         <Waiting label="Beadva! Várjuk a többieket…" done={state.submittedCount} total={online} send={send} />
       </div>
     );
@@ -175,7 +215,7 @@ function Submit({ state, send }) {
 
   return (
     <div className="stack">
-      <BlackCard black={black} answers={picked.map((i) => me.hand[i])} size="small" />
+      <BlackCard black={black} answers={picked.map((i) => me.hand[i])} size="small" brand={brand} />
       {black.pick > 1 && (
         <div className="warn" role="alert">
           <strong>Figyelem! Ez a kártya {black.pick} választ kér.</strong>
@@ -206,7 +246,7 @@ function Submit({ state, send }) {
   );
 }
 
-function Vote({ state, send }) {
+function Vote({ state, send, brand }) {
   const { black, me, entries } = state;
   const [choice, setChoice] = useState(null);
   const online = state.players.filter((p) => p.connected).length;
@@ -218,7 +258,7 @@ function Vote({ state, send }) {
         <p className="muted center">A szavazatod:</p>
         <div className="card white answer">
           <span className="badge">{e.id}</span>
-          <div className="card-text"><Filled black={black} answers={e.cards} /></div>
+          <div className="card-text"><AnswerText black={black} answers={e.cards} /></div>
         </div>
         <Waiting label="Szavazat leadva!" done={state.votedCount} total={online} send={send} />
       </div>
@@ -227,6 +267,7 @@ function Vote({ state, send }) {
 
   return (
     <div className="stack">
+      {isQuestion(black) && <BlackCard black={black} size="small" brand={brand} />}
       <h2>Melyik a legviccesebb?</h2>
       <div className="hand">
         {entries.map((e) => {
@@ -239,7 +280,7 @@ function Vote({ state, send }) {
               onClick={() => setChoice(e.id)}
             >
               <span className="badge">{e.id}</span>
-              <div className="card-text"><Filled black={black} answers={e.cards} /></div>
+              <div className="card-text"><AnswerText black={black} answers={e.cards} /></div>
               {mine && <div className="tag">a te válaszod</div>}
             </button>
           );
@@ -254,25 +295,89 @@ function Vote({ state, send }) {
   );
 }
 
-function Results({ state, send }) {
+// "Most likely": the answers are the players themselves (voting for yourself is allowed).
+function VotePlayer({ state, send, brand }) {
+  const { black, me, entries } = state;
+  const [choice, setChoice] = useState(null);
+  const online = state.players.filter((p) => p.connected).length;
+
+  if (me.votedFor) {
+    const e = entries.find((x) => x.id === me.votedFor);
+    return (
+      <div className="stack">
+        <BlackCard black={black} size="small" brand={brand} />
+        <p className="muted center">A szavazatod:</p>
+        <div className="card white name-card selected"><div className="card-text">{e.cards[0]}</div></div>
+        <Waiting label="Szavazat leadva!" done={state.votedCount} total={online} send={send} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="stack">
+      <BlackCard black={black} size="small" brand={brand} />
+      <div className="hand">
+        {entries.map((e) => (
+          <button
+            key={e.id}
+            className={`card white name-card ${choice === e.id ? 'selected' : ''}`}
+            onClick={() => setChoice(e.id)}
+          >
+            <div className="card-text">{e.cards[0]}</div>
+            {e.id === me.myEntryId && <div className="tag">te</div>}
+          </button>
+        ))}
+      </div>
+      <div className="sticky-action">
+        <button className="btn" disabled={!choice} onClick={() => send({ type: 'vote', entryId: choice })}>
+          {choice ? `Szavazok: ${entries.find((e) => e.id === choice).cards[0]}` : 'Válassz valakit'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Results({ state, send, brand }) {
   const { me, entries, black } = state;
   const mine = entries.find((e) => e.id === me.myEntryId);
   const winners = entries.filter((e) => e.winner);
   return (
     <div className="stack">
+      {isQuestion(black) && <BlackCard black={black} size="small" brand={brand} />}
       <h2>{mine?.winner ? 'Nyertél! +1 pont' : 'A kör nyertese'}</h2>
       {winners.map((e) => (
         <div key={e.id} className="card white answer winner">
-          <div className="card-text"><Filled black={black} answers={e.cards} /></div>
+          <div className="card-text"><AnswerText black={black} answers={e.cards} /></div>
           <div className="tag">{e.playerName} · {e.votes} szavazat</div>
         </div>
       ))}
       {winners.length === 0 && <p className="muted center">Senki sem kapott szavazatot.</p>}
       <Scores players={state.players} meId={me.id} />
-      <button className="btn" onClick={() => send({ type: 'next' })}>
-        {state.gameOver ? 'Végeredmény' : 'Következő kör'}
-      </button>
+      <NextButton state={state} send={send} />
     </div>
+  );
+}
+
+function ResultsPlayer({ state, send, brand }) {
+  const { me, entries, black } = state;
+  const winners = entries.filter((e) => e.winner);
+  const scored = state.scorers.includes(me.name);
+  return (
+    <div className="stack">
+      <BlackCard black={black} size="small" brand={brand} />
+      <h2>{winners.map((e) => e.cards[0]).join(', ') || 'Senki'}</h2>
+      <p className="big">{scored ? 'Eltaláltad! +1 pont' : 'Most nem találtad el.'}</p>
+      <Scores players={state.players} meId={me.id} />
+      <NextButton state={state} send={send} />
+    </div>
+  );
+}
+
+function NextButton({ state, send }) {
+  return (
+    <button className="btn" onClick={() => send({ type: 'next' })}>
+      {state.gameOver ? 'Végeredmény' : 'Következő kör'}
+    </button>
   );
 }
 
@@ -285,6 +390,7 @@ function GameOver({ state, send, leave }) {
       </p>
       <Scores players={state.players} meId={state.me.id} />
       <button className="btn" onClick={() => send({ type: 'start' })}>Új játék</button>
+      <p className="muted center">Másik játékot a TV-n választhattok.</p>
       <button className="link" onClick={leave}>Kilépés</button>
     </div>
   );
