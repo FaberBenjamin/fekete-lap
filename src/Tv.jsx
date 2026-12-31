@@ -1,28 +1,17 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { useGame } from './useGame.js';
+import { useHost } from './net/host.js';
 import { AnswerText, BlackCard, isQuestion } from './cards.jsx';
 import { MODE_LIST, modeInfo, useModeTheme } from './modes.js';
 
-// If the TV page was opened via localhost, phones can't use that address: use the server's LAN address.
-function siteUrl(state) {
-  const local = ['localhost', '127.0.0.1', '::1'].includes(location.hostname);
-  return local && state?.lanUrl ? state.lanUrl : location.origin;
-}
-
-// The TV keeps its room across reloads, as long as the server still has it.
-const ROOM_KEY = 'fl.tvroom';
-function savedRoom() {
-  try {
-    return localStorage.getItem(ROOM_KEY);
-  } catch {
-    return null;
-  }
-}
-function saveRoom(code) {
-  try {
-    localStorage.setItem(ROOM_KEY, code);
-  } catch {}
+// Phones open the site's main page: this page's address without the tv/ at the end.
+// When testing locally, a phone can't use "localhost": use this computer's network address.
+function siteUrl() {
+  const url = new URL(location.href);
+  url.pathname = url.pathname.replace(/tv\/?(index\.html)?$/, '');
+  url.search = url.hash = '';
+  if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) && __LAN_HOST__) url.hostname = __LAN_HOST__;
+  return url.href.replace(/\/$/, '');
 }
 
 function useQr(url) {
@@ -53,17 +42,15 @@ function useArrowNav() {
 }
 
 export default function Tv() {
-  const { state, connected, send } = useGame((s) => s({ type: 'tv', room: savedRoom() }));
+  const { state, connected, fatal, send } = useHost();
   const room = state?.room ?? '';
-  useEffect(() => {
-    if (room) saveRoom(room);
-  }, [room]);
-  const url = siteUrl(state);
+  const [url] = useState(siteUrl);
   // The QR code carries the room code, so scanning it joins this room straight away.
   const qr = useQr(`${url}/?r=${room}`);
   useModeTheme(state?.mode);
   useArrowNav();
 
+  if (fatal) return <div className="tv center-all"><p className="tv-big">{fatal}</p></div>;
   if (!state) return <div className="tv center-all"><p className="tv-big">Kapcsolódás…</p></div>;
 
   const shortUrl = url.replace(/^https?:\/\//, '');
@@ -71,7 +58,7 @@ export default function Tv() {
   const players = state.kind === 'players';
   return (
     <div className="tv">
-      {!connected && <div className="banner">A kapcsolat megszakadt, újrakapcsolódás…</div>}
+      {!connected && <div className="banner">Kapcsolódás… Amíg ez látszik, új telefonok nem tudnak csatlakozni.</div>}
       {state.phase === 'lobby' ? (
         <Home state={state} qr={qr} url={shortUrl} room={room} send={send} />
       ) : state.phase === 'gameover' ? (

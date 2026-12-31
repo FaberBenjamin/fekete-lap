@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useGame } from './useGame.js';
+import { useClient } from './net/client.js';
 import { AnswerText, BlackCard, isQuestion, WhiteCard } from './cards.jsx';
 import { modeInfo, useModeTheme } from './modes.js';
 
@@ -18,7 +18,7 @@ const store = {
   },
 };
 
-// crypto.randomUUID needs HTTPS, and we're on plain http over the LAN.
+// crypto.randomUUID needs HTTPS, which local testing over the LAN doesn't have.
 function playerId() {
   let id = store.get('fl.id');
   if (!id) {
@@ -44,7 +44,12 @@ export default function Phone() {
   const [id] = useState(playerId);
   const [room, setRoom] = useState(initialRoom);
   const [name, setName] = useState(() => store.get('fl.name') ?? '');
-  const game = useGame((send) => {
+  // The room to connect to: set by joining, and kept across reloads so the player rejoins automatically.
+  const [target, setTarget] = useState(() => {
+    const code = store.get('fl.room');
+    return code && store.get('fl.joined') === code ? code : null;
+  });
+  const game = useClient(target, (send) => {
     // Rejoin automatically after a reconnect (screen lock, refresh).
     const saved = store.get('fl.name');
     const code = store.get('fl.room');
@@ -53,9 +58,11 @@ export default function Phone() {
   const { state, error, setError, connected, replaced, send } = game;
   useModeTheme(state?.mode);
 
-  // A rejected join (e.g. name taken) sends the player back to the name form.
+  // A rejected join (e.g. name taken) sends the player back to the name form;
+  // a room that doesn't exist (or whose TV is gone) also stops the connection attempts.
   useEffect(() => {
-    if (error?.action === 'join') store.set('fl.joined', null);
+    if (error?.action === 'join' || error?.action === 'room') store.set('fl.joined', null);
+    if (error?.action === 'room') setTarget(null);
   }, [error]);
 
   useEffect(() => {
@@ -69,17 +76,18 @@ export default function Phone() {
     e.preventDefault();
     const n = name.trim();
     const code = room.trim().toUpperCase();
-    if (!n || !code) return;
+    if (!n || code.length !== 4) return;
     store.set('fl.name', n);
     store.set('fl.room', code);
     store.set('fl.joined', code);
     setError(null);
-    send({ type: 'join', id, name: n, room: code });
+    if (target === code && connected) send({ type: 'join', id, name: n, room: code });
+    else setTarget(code); // connects to that TV, then joins (see useClient above)
   };
   const leave = () => {
     send({ type: 'leave' });
     store.set('fl.joined', null);
-    location.reload();
+    setTimeout(() => location.reload(), 300); // give the message time to reach the TV
   };
 
   if (replaced) {
@@ -94,7 +102,7 @@ export default function Phone() {
   const props = { state, send, brand: modeInfo(state?.mode).brand };
   const players = state?.kind === 'players';
   return (
-    <Screen me={me} connected={connected} error={error}>
+    <Screen me={me} connecting={!!target && !connected} error={error}>
       {!me ? (
         <form className="join" onSubmit={join}>
           <h1 className="logo">Fekete<br />Lap</h1>
@@ -119,7 +127,9 @@ export default function Phone() {
             placeholder="pl. Béla"
             autoFocus={!!room}
           />
-          <button className="btn" disabled={!name.trim() || room.length !== 4 || !connected}>Csatlakozás</button>
+          <button className="btn" disabled={!name.trim() || room.length !== 4 || (!!target && !connected)}>
+            {target && !connected ? 'Csatlakozás…' : 'Csatlakozás'}
+          </button>
           {state && state.phase !== 'lobby' && <p className="muted center">A játék már megy, beszállhatsz menet közben.</p>}
         </form>
       ) : state.phase === 'lobby' ? (
@@ -137,7 +147,7 @@ export default function Phone() {
   );
 }
 
-function Screen({ me, connected = true, error, children }) {
+function Screen({ me, connecting = false, error, children }) {
   return (
     <div className="phone">
       {me && (
@@ -146,7 +156,7 @@ function Screen({ me, connected = true, error, children }) {
           <span className="score">{me.score} pont</span>
         </header>
       )}
-      {!connected && <div className="banner">Kapcsolódás a szerverhez…</div>}
+      {connecting && <div className="banner">Kapcsolódás a TV-hez…</div>}
       {error && <div className="banner error">{error.message}</div>}
       <main className="phone-main">{children}</main>
     </div>

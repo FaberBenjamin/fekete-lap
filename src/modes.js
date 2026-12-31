@@ -1,4 +1,4 @@
-// Display info for the game modes (rules live in server/game.js).
+// Display info for the game modes (rules live in src/game/game.js).
 export const MODE_LIST = [
   {
     id: 'classic',

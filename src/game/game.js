@@ -1,4 +1,5 @@
 // Game rules and state. Pure logic: no networking, so it can be tested on its own.
+// It runs in the TV's browser (see src/net/host.js).
 
 export const HAND_SIZE = 10;
 export const TARGET_SCORE = 7;
@@ -283,6 +284,36 @@ export class Game {
     }
     r.gameOver = [...this.players.values()].some((p) => p.score >= TARGET_SCORE);
     this.phase = 'results';
+  }
+
+  // ---- saving (the TV keeps the game in localStorage, so a reload doesn't end it) ----
+
+  snapshot() {
+    const r = this.round;
+    return {
+      mode: this.mode,
+      phase: this.phase,
+      roundNo: this.roundNo,
+      blackDeck: this.blackDeck,
+      whiteDeck: this.whiteDeck,
+      whiteDiscard: this.whiteDiscard,
+      players: [...this.players.values()],
+      round: r && { ...r, submissions: [...r.submissions], votes: [...r.votes] },
+    };
+  }
+
+  static restore(decks, s, rng) {
+    const g = new Game(decks, rng);
+    if (!MODES[s.mode]) throw new Error(`unknown mode ${s.mode}`);
+    g.mode = s.mode;
+    g.phase = s.phase;
+    g.roundNo = s.roundNo;
+    g.blackDeck = s.blackDeck;
+    g.whiteDeck = s.whiteDeck;
+    g.whiteDiscard = s.whiteDiscard;
+    g.players = new Map(s.players.map((p) => [p.id, p]));
+    g.round = s.round && { ...s.round, submissions: new Map(s.round.submissions), votes: new Map(s.round.votes) };
+    return g;
   }
 
   // ---- views sent to clients ----

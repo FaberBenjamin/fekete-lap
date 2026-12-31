@@ -1,32 +1,33 @@
 # Fekete Lap
 
-Party card game. One screen (the TV) shows the black card and the results; everyone plays on their phone. Run it on your laptop over WiFi, or host it online so players can join from any network.
+Party card game. One screen (the TV) shows the black card and the results; everyone plays on their phone. Players can be on any network: home WiFi, someone else's WiFi or mobile data.
 
-Each TV opens its own **room** with a 4-letter code, shown on the TV. Scanning the TV's QR code joins that room directly; otherwise players type the code on their phone. Several groups can play on the same server at once.
+Each TV opens its own **room** with a 4-letter code, shown on the TV. Scanning the TV's QR code joins that room directly; otherwise players type the code on their phone.
 
-## Running it on your laptop
+## How it works
 
-```
-npm install
-npm start
-```
+There is no game server. The site is plain static files on GitHub Pages, and **the TV's browser runs the game**. Phones connect straight to the TV over WebRTC (with [PeerJS](https://peerjs.com)):
 
-The server prints two addresses:
+- PeerJS's free public server only introduces the phones to the TV by room code; the game itself goes directly between them.
+- When a direct connection isn't possible (some mobile networks, strict office or school WiFi), PeerJS's free relay servers carry it instead.
+- The TV saves the game in its browser, so reloading the TV page, or restarting its browser, picks the game back up with the same room code. Phones reconnect by themselves.
 
-- **TV:** `http://<laptop-ip>:3000/tv`. Open this in the TV's browser.
-- **Phones:** `http://<laptop-ip>:3000`, or scan the QR code on the TV.
+What this means in practice:
 
-The first time it starts, Windows Firewall asks about Node.js. Allow it on **private networks**, or the phones can't connect. Everyone has to be on the same WiFi. If the laptop's WiFi changes, restart the server so the QR code shows the new address.
+- **Keep the TV page open.** If it is closed for good, the game ends. Phones fall back to the join screen after about a minute.
+- Every device needs internet, including the TV.
+- The TV needs a browser with WebRTC; recent smart TV browsers usually have it. If yours doesn't, the TV page says so: open it on a laptop connected to the TV instead.
+- PeerJS's free servers have no uptime guarantee. If phones can't join for a while, try again later.
 
-## Hosting it online
+## Putting it online (GitHub Pages)
 
-With the server online, nobody needs to share a WiFi: the TV and phones just need internet.
+1. On a free GitHub account the repository must be **public** for Pages (Settings → General → Danger Zone → Change visibility). The Pages site itself is always public.
+2. Settings → Pages → Build and deployment → Source: **GitHub Actions**.
+3. Push to `main`. `.github/workflows/pages.yml` builds the game and publishes it; the Actions tab shows progress. Every later push redeploys automatically.
+4. Open `https://<user>.github.io/<repo>/tv` on the TV, for example `https://faberbenjamin.github.io/fekete-lap/tv`.
+5. Phones scan the QR code on the TV, or open `https://<user>.github.io/<repo>` and type the room code.
 
-1. Push this repo to GitHub.
-2. On [render.com](https://render.com), choose **New → Blueprint** and pick the repo. `render.yaml` sets everything up on the free plan.
-3. Open `https://<your-app>.onrender.com/tv` on the TV.
-
-On the free plan the server sleeps after about 15 minutes with no visitors; the first page load then takes up to a minute. Sleeping, or a new deploy, also ends any games in progress: reload the TV for a new room code.
+A new deploy doesn't end games in progress: the TV keeps running the version it loaded.
 
 ## Games
 
@@ -57,8 +58,22 @@ In "Ki a legvalószínűbb?" there are no hands: everyone votes for a player (th
 - `cards/extra.json`: extra cards for the original.
 - `cards/spicy.json`, `cards/en.json`, `cards/likely.json`: the other games' decks.
 
-Edit any of them freely; restart the server (or redeploy) to load changes.
+The decks are built into the site: edit any of them, then push to redeploy. A game already running on a TV keeps its old deck until the TV page is reloaded and a new game starts.
+
+## Code
+
+- `src/game/game.js`: the rules (no networking).
+- `src/net/host.js`: the TV side. Runs the game, accepts phones and saves the game.
+- `src/net/client.js`: the phone side. Connects to the TV and reconnects after a screen lock.
+- `src/Tv.jsx`, `src/Phone.jsx`: the screens.
 
 ## Development
 
-`npm run dev:server` (port 3000) plus `npm run dev` (Vite, with the socket proxied to the server).
+```
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173/tv` on the laptop. The QR code on the TV page points at the laptop's WiFi address, so phones on the same WiFi can test against it. Allow Node.js through Windows Firewall on private networks the first time. Even in development, devices find each other through the PeerJS server, so the laptop needs internet.
+
+`npm run preview` builds the site and serves the result, the way GitHub Pages will.

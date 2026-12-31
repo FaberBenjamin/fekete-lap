@@ -1,9 +1,0 @@
-# Render.com blueprint: New → Blueprint → pick this repo. The free plan is enough.
-services:
-  - type: web
-    name: fekete-lap
-    runtime: node
-    plan: free
-    buildCommand: npm ci --include=dev && npm run build
-    startCommand: npm run serve
-    healthCheckPath: /
